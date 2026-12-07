@@ -4,6 +4,51 @@ A pre-trial litigation simulator for law students. CS 397 (Innovation Lab) quart
 
 Built with React + TypeScript (Vite) on the frontend and an Express API backed by PostgreSQL in `server/`.
 
+## Project status and handoff
+
+The quarter's work is finished, and the original team will likely shut down the accounts the app runs on. If you're picking this project up, read this section first.
+
+### What runs where, and what goes away
+
+Everything the live app needs belongs to the original team's personal accounts. Expect each of these to stop working:
+
+| Piece | Where it lives now | What happens when it's shut down |
+| --- | --- | --- |
+| Web app and API | Heroku app `trial-advocacy` (one Basic dyno, `heroku-24` stack, US region) at <https://trial-advocacy-54480afc3fff.herokuapp.com/> | The link stops working. Nothing in this repo depends on that address. |
+| Database | Heroku Postgres add-on (`essential-0`) attached to that app as `DATABASE_URL` | Deleted with the app, along with every account, course, case, interview, ruling and review in it. There is no other copy. |
+| Case files (uploads) | An Amazon S3 bucket in the team's AWS account (`S3_BUCKET` and its access key) | The files go when the bucket or the key is removed. The database only stores their keys. |
+| AI (every Claude call) | The team's own Anthropic API key, set as the Heroku config var `ANTHROPIC_API_KEY` | Once the key is revoked, every AI feature fails (see [How the AI is paid for](#how-the-ai-is-paid-for)). |
+| Source code | This GitHub repository (personal account) | Fork or transfer it before the owner archives or deletes it. |
+
+The Heroku app's config vars are `DATABASE_URL` (set by the add-on), `SESSION_SECRET`, `S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, and `ANTHROPIC_API_KEY`. None of their values are in this repo, and none of them carry over. A successor makes their own.
+
+**Before the old app is shut down**, if anyone needs its data (for example the set-up Crest case and its witnesses), the owner can take a database backup with `heroku pg:backups:capture -a trial-advocacy` and `heroku pg:backups:download -a trial-advocacy`, and copy the S3 bucket's contents. Without that, a new deployment starts empty.
+
+### Running it again after the old link is down
+
+1. Get a copy of this repository (fork it or ask for a transfer) and run it locally with [Getting started](#getting-started).
+2. Create your own hosting. Heroku is the simplest, because the `Procfile` and the steps in [Deploying to Heroku](#deploying-to-heroku) already work. Any host that runs Node 24 with PostgreSQL works too: build with `npm run build`, run `npm run db:migrate` and `npm run storage:migrate` on each release, start with `npm start`, and set `NODE_ENV=production` and the config vars above.
+3. Create your own S3 bucket and access key with [docs/s3-setup.md](docs/s3-setup.md), and add your new app address to the bucket's CORS `AllowedOrigins`. The app refuses to start in production without `S3_BUCKET`.
+4. Create your own Anthropic API key (next section).
+5. Sign up as an instructor in the new app and set the course up again: the case, its initial file (the complaint), the evidence, and the witnesses. The fact pattern isn't in this repo (see [Confidential case material](#confidential-case-material)).
+
+Rough monthly cost at the old setup, before AI use: about $7 for a Basic dyno, up to $5 for `essential-0` Postgres, and a few cents of S3 storage.
+
+### How the AI is paid for
+
+Every AI feature calls Claude through the [Anthropic API](https://platform.claude.com) from the server, never the browser, with the one key in `ANTHROPIC_API_KEY`. That key belongs to the original team and was paid for out of pocket. It will be removed, so a successor needs a key of their own:
+
+1. Create an account and an API key at <https://platform.claude.com>, and add billing or credits. A university or course may already have an organization to use.
+2. **Set a monthly spend limit** in the Claude Console. The witnesses run on `claude-haiku-5-5`, the cheapest model, and prompts are cached (see [AI witnesses](#ai-witnesses) under *Costs*), but a class of teams interviewing for an hour each still adds up.
+3. Set the key in `.env.local` for local work, and with `heroku config:set ANTHROPIC_API_KEY=...` (or your host's equivalent) in production. Never commit it: `.env.local` is git-ignored, and only `.env.example` is tracked.
+4. Restart the server. To change models, set `CLAUDE_MODEL` or one of the per-step variables listed in `.env.example`.
+
+Every call goes through `server/ai/ai.ts`. Without a key, the rest of the app keeps working (sign-in, courses, cases, uploads, teams, discovery forms, exhibits, packets), but every AI step fails with "AI is not set up on this server": file transcription, AI witness interviews (`503`), witness memory, the investigator, client email replies, subpoena responses, the discovery mentor (*Check with AI*), complaint-based setup suggestions, new-fact reviews, and fact grouping. Tests fake Claude and never need a key; only `npm run witness:eval` and `npm run witness:chat` call the real API.
+
+### Confidential case material
+
+The client's fact pattern (Crest & Winston v. Thrillville, the Atlas Adventure ride case: complaint, student evidence, and the witness depositions) was never committed. It lived in a git-ignored `.material/` folder on a team member's machine, along with the witness eval cases in `.material/witnesses/` that `npm run witness:eval` reads. Get the packet from the course instructor or client, not from this repo, and keep it out of git. The depositions are instructor-only and must never reach students.
+
 ## Getting started
 
 Requires Node.js 24+ and PostgreSQL.
@@ -323,9 +368,11 @@ For each new fact the instructor chooses **accept for this world**, **deny for t
 
 ## Deploying to Heroku
 
-The `Procfile` runs migrations on each release and starts the API, which also serves the built frontend. One-time setup:
+The `Procfile` runs migrations on each release and starts the API, which also serves the built frontend. Heroku's Node buildpack reads `engines.node` (24.x) from `package.json`, installs dependencies, and runs `npm run build` on each push. To set up a new app from scratch:
 
 ```bash
+heroku login
+heroku create <your-app-name>          # adds a `heroku` git remote
 heroku addons:create heroku-postgresql:essential-0
 heroku config:set SESSION_SECRET=<long random string>
 heroku config:set ANTHROPIC_API_KEY=<your Claude API key>
@@ -335,3 +382,13 @@ heroku config:set CLAUDE_MODEL=claude-haiku-5-5   # optional; this is the defaul
 Without `ANTHROPIC_API_KEY`, uploads still work but files aren't transcribed and the AI witnesses say they aren't set up. Set a monthly spend limit in the Claude Console; costs depend on the model in `CLAUDE_MODEL`.
 
 Case files are stored in Amazon S3, and the app won't start in production without it. Follow [docs/s3-setup.md](docs/s3-setup.md) to create the bucket and access key, then set `S3_BUCKET`, `AWS_REGION`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY`. After the first deploy, add the app's `https://<app>.herokuapp.com` address to the bucket's CORS `AllowedOrigins` (step 3 there), or uploads fail. Locally, without those settings, files go to a git-ignored `.storage/` folder.
+
+Then deploy, and check that storage works:
+
+```bash
+git push heroku main
+heroku run npm run storage:check
+heroku open
+```
+
+Deploys are manual: CI runs on GitHub, but nothing pushes to Heroku automatically. The original team's remote (`https://git.heroku.com/trial-advocacy.git`) only works for them; in their old checkout, `git remote remove heroku` before adding a new one. `npm run db:seed` refuses to run in production, since its demo accounts all use the password `demo-password`.
